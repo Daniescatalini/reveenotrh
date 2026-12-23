@@ -153,3 +153,29 @@ test('two company subscriptions with the same name stay independent after cancel
  assert.equal(after.filter(b=>b.recurrenceId==='20').length,rows.filter(b=>b.recurrenceId==='20').length);
  assert.equal(after.filter(b=>b.recurrenceId==='1'&&b.dueDate<'2026-12').length,3);
 });
+
+for (const mode of ['personal','business']) test(mode+' reactivation updates open months and future years, keeping payments',()=>{
+ const paid={...child,id:3,status:'paga',paidAmount:123,dueDate:'2026-12-10'};
+ const a=app([root,child,paid,{...child,id:4,dueDate:'2026-11-10'}]);
+ a.workspaceMode=mode;
+ a.setBusiness=fn=>{a.bills=fn({expenses:a.bills}).expenses};
+ a.handleSaveBill({...child,expectedAmount:199.99,dueDate:'2026-10-31'},true);
+ assert.equal(a.bills.find(x=>x.id===4).dueDate,'2026-11-30');
+ assert.equal(a.bills.find(x=>x.id===4).expectedAmount,199.99);
+ assert.equal(a.bills.find(x=>x.id===3).paidAmount,123);
+ assert.equal(a.bills.find(x=>x.id===3).dueDate,'2026-12-10');
+ assert.equal(a.bills.find(x=>x.id===1).expectedAmount,150);
+ a.getTodayKey=()=> '2027-01-01';
+ const next=a.ensureFixedBillInstances(JSON.parse(JSON.stringify(a.bills)),'2026-01-01');
+ assert.equal(next.find(x=>x.dueDate==='2028-02-29').expectedAmount,199.99);
+ assert.ok(next.some(x=>x.dueDate==='2028-03-31'));
+});
+
+test('saving disabled first and reactivating later keeps one series and paid months',()=>{
+ const a=app([root,child,{...child,id:3,dueDate:'2026-12-10',status:'paga',paidAmount:120}]);
+ a.handleSaveBill({...child,fixed:false});
+ const paused=a.bills.find(b=>b.id===2);
+ a.handleSaveBill({...paused,fixed:true,repeatMonths:'indefinido',dueDate:'2026-10-15',expectedAmount:210},true);
+ assert.equal(a.bills.filter(b=>b.dueDate.startsWith('2026-12')).length,1);
+ assert.equal(a.bills.find(b=>b.dueDate==='2026-11-15').expectedAmount,210);
+});

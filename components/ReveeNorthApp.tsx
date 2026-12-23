@@ -1146,12 +1146,14 @@ function ensureFixedBillInstances(sourceBills: Bill[], accountCreatedAt: string)
       const latest = nextBills
         .filter((bill) => billRecurrenceKey(bill) === recurrenceId && monthKey(bill.dueDate) < month)
         .sort((a, b) => b.dueDate.localeCompare(a.dueDate))[0] ?? root;
+      const terms = root.recurrenceTerms && month > monthKey(root.recurrenceTerms.dueDate) ? root.recurrenceTerms : undefined;
       nextBills.push({
         ...root,
         name: root.recurrenceAppearance && month >= root.recurrenceAppearance.fromMonth ? root.recurrenceAppearance.name : latest.name,
         logoUrl: root.recurrenceAppearance && month >= root.recurrenceAppearance.fromMonth ? root.recurrenceAppearance.logoUrl : latest.logoUrl,
         id: Date.now() + nextBills.length,
-        dueDate: nextDueDateForMonth(root.recurrenceDueDay ?? root.dueDate, month),
+        dueDate: nextDueDateForMonth(terms?.dueDate ?? root.recurrenceDueDay ?? root.dueDate, month),
+        expectedAmount: terms?.amount ?? root.expectedAmount,
         status: "pendente",
         paidDate: undefined,
         paidAmount: undefined,
@@ -7535,12 +7537,13 @@ function AccountModal({
   bill: Bill;
   categories: Category[];
   onClose: () => void;
-  onSave: (bill: Bill) => void;
+  onSave: (bill: Bill, reapply?: boolean) => void;
   onDelete: (id: number, future?: boolean) => void;
   onPay: (id: number) => void;
 }) {
   const [draft, setDraft] = useState(bill);
 
+  const [reapply, setReapply] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [future, setFuture] = useState(false);
 
@@ -7548,10 +7551,10 @@ function AccountModal({
   const updateLogo = (logoUrl: string) => {
     const nextDraft = { ...draft, logoUrl };
     setDraft(nextDraft);
-    onSave(nextDraft);
+    if (draft.fixed === bill.fixed && !reapply) onSave(nextDraft);
   };
   const saveAndClose = () => {
-    onSave(draft);
+    onSave(draft, reapply);
     onClose();
   };
   const currentCategory = findCategory(categories, draft.category, "conta");
@@ -7642,7 +7645,10 @@ function AccountModal({
             </span>
             <Toggle
               checked={Boolean(draft.fixed)}
-              onChange={(fixed) => update({ fixed, repeatMonths: fixed ? draft.repeatMonths ?? "indefinido" : undefined })}
+              onChange={(fixed) => {
+                setReapply(fixed);
+                update({ fixed, repeatMonths: draft.repeatMonths ?? "indefinido" });
+              }}
             />
           </div>
         </label>
@@ -7686,7 +7692,7 @@ function AccountModal({
             </div>
           </div>
           <p className="mt-2 text-[11px] font-semibold text-[var(--muted)]">
-            O nome e a imagem valem também para os próximos meses não pagos. Cada mês mantém seu próprio valor.
+            {reapply ? "Ao salvar, o valor e o dia de vencimento serão aplicados aos próximos meses ainda não pagos." : "Para aplicar o valor e o vencimento aos próximos meses, desligue e ligue a repetição antes de salvar."}
           </p>
         </div>
       ) : null}
@@ -7717,7 +7723,7 @@ function AccountModal({
           <button
             type="button"
             onClick={() => {
-              onSave(draft);
+              onSave(draft, reapply);
               onPay(draft.id);
               onClose();
             }}
@@ -12071,9 +12077,11 @@ export default function ReveeNorthApp() {
     showFeedback("Conta paga.", "Menos uma preocupação para este mês.");
   };
 
-  const handleSaveBill = (updatedBill: Bill) => {
+  const handleSaveBill = (updatedBill: Bill, reapply = false) => {
     const edit = (current: Bill[]) => {
-      const recurrenceId = updatedBill.recurrenceId ?? String(updatedBill.id);
+      const recurrenceId = updatedBill.recurrenceId ?? updatedBill.pausedSeries ?? String(updatedBill.id);
+      const terms = reapply && updatedBill.fixed ? { dueDate: updatedBill.dueDate, amount: updatedBill.expectedAmount } : undefined;
+      const root = current.find((item) => billRecurrenceKey(item) === recurrenceId && item.generatedFromId === undefined && item.fixed);
       const shouldStopRecurrence =
         !updatedBill.fixed &&
         current.some((bill) => billRecurrenceKey(bill) === recurrenceId);
@@ -12084,6 +12092,8 @@ export default function ReveeNorthApp() {
             ? normalizeBillStatus({
                 ...updatedBill,
                 fixed: false,
+                pausedSeries: recurrenceId,
+                recurrenceTerms: undefined,
                 repeatMonths: undefined,
                 recurrenceId: undefined,
                 generatedFromId: undefined,
@@ -12104,6 +12114,9 @@ export default function ReveeNorthApp() {
           if (bill.id === updatedBill.id) {
             return normalizeBillStatus({
               ...updatedBill,
+              pausedSeries: undefined,
+              generatedFromId: updatedBill.fixed && root && root.id !== updatedBill.id ? root.id : updatedBill.generatedFromId,
+              recurrenceTerms: terms ?? updatedBill.recurrenceTerms,
               recurrenceAppearance: updatedBill.fixed ? { fromMonth: monthKey(updatedBill.dueDate), name: updatedBill.name, logoUrl: updatedBill.logoUrl } : undefined,
               repeatMonths: updatedBill.fixed ? updatedBill.repeatMonths ?? "indefinido" : undefined,
               recurrenceId: updatedBill.fixed ? recurrenceId : undefined,
@@ -12121,12 +12134,19 @@ export default function ReveeNorthApp() {
           if (updatedBill.fixed && billRecurrenceKey(bill) === recurrenceId && bill.generatedFromId === undefined) {
             return {
               ...bill,
+              recurrenceTerms: terms ?? bill.recurrenceTerms,
               repeatMonths: repeatEndMonth === "9999-12" ? "indefinido" : Math.max(1, monthDistance(monthKey(bill.dueDate), repeatEndMonth) + 1),
               recurrenceAppearance: { fromMonth: monthKey(updatedBill.dueDate), name: updatedBill.name, logoUrl: updatedBill.logoUrl },
             };
           }
           if (updatedBill.fixed && billRecurrenceKey(bill) === recurrenceId && bill.generatedFromId !== undefined && bill.status !== "paga" && bill.dueDate > updatedBill.dueDate) {
-            return { ...bill, name: updatedBill.name, logoUrl: updatedBill.logoUrl };
+            return {
+              ...bill, name: updatedBill.name, logoUrl: updatedBill.logoUrl,
+              ...(terms ? {
+                expectedAmount: terms.amount,
+                dueDate: nextDueDateForMonth(terms.dueDate, monthKey(bill.dueDate)),
+              } : {}),
+            };
           }
           return bill;
         })

@@ -21,6 +21,8 @@ export type Bill = {
   generatedFromId?: number;
   skippedMonths?: string[];
   recurrenceDueDay?: string;
+  recurrenceTerms?: { dueDate: string; amount: number };
+  pausedSeries?: string;
   recurrenceAppearance?: { fromMonth: string; name: string; logoUrl?: string };
 };
 
