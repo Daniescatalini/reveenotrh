@@ -8,7 +8,7 @@ import { monthKey, daysBetween } from '../lib/data.ts';
 // Exercise the actual component functions without mounting React or touching live data.
 const source = fs.readFileSync(new URL('../components/ReveeNorthApp.tsx', import.meta.url), 'utf8');
 const ast = ts.createSourceFile('app.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const names = new Set(['restoreBusinessExpenses','addMonths', 'monthDistance', 'daysOverdue', 'isBillOverdue', 'normalizeBillStatus', 'sortByPaymentPriority', 'nextDueDateForMonth', 'fixedRepeatEndMonth', 'billRecurrenceKey', 'stopBillRecurrenceFromMonth', 'removeSelectedBills', 'ensureFixedBillInstances']);
+const names = new Set(['deleteBillOccurrence','restoreBusinessExpenses','addMonths', 'monthDistance', 'daysOverdue', 'isBillOverdue', 'normalizeBillStatus', 'sortByPaymentPriority', 'nextDueDateForMonth', 'fixedRepeatEndMonth', 'billRecurrenceKey', 'stopBillRecurrenceFromMonth', 'removeSelectedBills', 'ensureFixedBillInstances']);
 let snippets = [];
 function visit(node) {
   if (ts.isFunctionDeclaration(node) && names.has(node.name?.text)) snippets.push(node.getText(ast));
@@ -129,4 +129,27 @@ test('removing first month keeps original day and finite end',()=>{
  const saved=a.removeSelectedBills([{...root,dueDate:'2027-01-31',repeatMonths:3}],[1],start);
  const rows=a.ensureFixedBillInstances(saved,start);
  assert.deepEqual(Array.from(rows,b=>b.dueDate).sort(),['2027-02-28','2027-03-31']);
+});
+
+test('future deletion protects earlier bills, paid future bills and other series on reload',()=>{
+ const a=app([]),start='2026-01-01';
+ const rows=[root,child,{...child,id:3,dueDate:'2026-11-10',status:'paga',paidAmount:175},{...child,id:4,dueDate:'2026-12-10'},{...child,id:5,fixed:false,recurrenceId:undefined,generatedFromId:undefined}];
+ for(const id of [1,2]){
+  const after=a.ensureFixedBillInstances(a.deleteBillOccurrence(rows,id,true,start),start);
+  assert.deepEqual(Array.from(after,b=>b.id).sort(),[1,3,5]);
+  assert.equal(after.find(b=>b.id===3).paidAmount,175);
+ }
+ const unpaidRoot={...root,status:'pendente',paidDate:undefined};
+ const after=a.ensureFixedBillInstances(a.deleteBillOccurrence([unpaidRoot,...rows.slice(1)],1,true,start),start);
+ assert.deepEqual(Array.from(after,b=>b.id).sort(),[3,5]);
+});
+
+test('two company subscriptions with the same name stay independent after cancellation',()=>{
+ const a=app([]),start='2026-01-01';
+ const rows=a.restoreBusinessExpenses([{...root,name:'Canva'},{...root,id:20,name:'Canva',recurrenceId:'20'}],start);
+ const target=rows.find(b=>b.recurrenceId==='1'&&b.dueDate==='2026-12-10');
+ const after=a.restoreBusinessExpenses(a.deleteBillOccurrence(rows,target.id,true,start),start);
+ assert.equal(after.filter(b=>b.recurrenceId==='1'&&b.dueDate>='2026-12').length,0);
+ assert.equal(after.filter(b=>b.recurrenceId==='20').length,rows.filter(b=>b.recurrenceId==='20').length);
+ assert.equal(after.filter(b=>b.recurrenceId==='1'&&b.dueDate<'2026-12').length,3);
 });

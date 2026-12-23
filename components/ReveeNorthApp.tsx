@@ -1042,6 +1042,19 @@ function stopBillRecurrenceFromMonth(
     .filter((bill): bill is Bill => Boolean(bill));
 }
 
+function deleteBillOccurrence(rows: Bill[], id: number, future: boolean, createdAt: string) {
+  const selected = rows.find((bill) => bill.id === id);
+  if (!selected) return rows;
+  const key = billRecurrenceKey(selected);
+  if (!future || !key) return removeSelectedBills(rows, [id], createdAt);
+  const cutoff = monthKey(selected.dueDate);
+  const stopped = stopBillRecurrenceFromMonth(rows, key, cutoff);
+  // If the root was removed, paid survivors must never restart the series.
+  return stopped.map((bill) => billRecurrenceKey(bill) === key && bill.status === "paga" && monthKey(bill.dueDate) >= cutoff
+    ? { ...bill, fixed: false, generatedFromId: undefined, recurrenceId: undefined, repeatMonths: undefined }
+    : bill);
+}
+
 function removeSelectedBills(sourceBills: Bill[], ids: number[], accountCreatedAt: string) {
   const selected = new Set(ids);
   const rows = ensureFixedBillInstances(sourceBills, accountCreatedAt);
@@ -7523,10 +7536,13 @@ function AccountModal({
   categories: Category[];
   onClose: () => void;
   onSave: (bill: Bill) => void;
-  onDelete: (id: number) => void;
+  onDelete: (id: number, future?: boolean) => void;
   onPay: (id: number) => void;
 }) {
   const [draft, setDraft] = useState(bill);
+
+  const [deleting, setDeleting] = useState(false);
+  const [future, setFuture] = useState(false);
 
   const update = (patch: Partial<Bill>) => setDraft((current) => ({ ...current, ...patch }));
   const updateLogo = (logoUrl: string) => {
@@ -7541,6 +7557,27 @@ function AccountModal({
   const currentCategory = findCategory(categories, draft.category, "conta");
   const CurrentIcon = iconMap[(currentCategory?.icon ?? "Sparkles") as keyof typeof iconMap] ?? Sparkles;
   const finiteRepeat = typeof draft.repeatMonths === "number";
+
+  if (deleting) return (
+    <Modal title="Apagar conta" onClose={() => setDeleting(false)}>
+      <p className="mb-4 font-bold">{bill.name} · {formatDate(bill.dueDate)}</p>
+      <fieldset className="space-y-3 text-sm">
+        <legend className="mb-2">Quais lançamentos deseja apagar?</legend>
+        <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-[var(--line)] p-4">
+          <input type="radio" name="deleteScope" checked={!future} onChange={() => setFuture(false)} />
+          Apagar somente esta
+        </label>
+        <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-[var(--line)] p-4">
+          <input type="radio" name="deleteScope" checked={future} onChange={() => setFuture(true)} />
+          <span>Apagar esta e as futuras<small className="mt-1 block text-[var(--muted)]">Encerra a repetição. Mantém todas as anteriores e as já pagas, inclusive esta se estiver paga.</small></span>
+        </label>
+      </fieldset>
+      <div className="mt-5 flex justify-end gap-3">
+        <button type="button" onClick={() => setDeleting(false)} className="px-4 font-bold">Cancelar</button>
+        <button type="button" className="rounded-2xl bg-red-600 px-5 py-3 font-bold text-white" onClick={() => { onDelete(bill.id, future); onClose(); }}>Confirmar exclusão</button>
+      </div>
+    </Modal>
+  );
 
   return (
     <Modal title="Editar conta" onClose={onClose}>
@@ -7667,13 +7704,14 @@ function AccountModal({
         <button
           type="button"
           onClick={() => {
+            if (billRecurrenceKey(bill)) { setFuture(false); setDeleting(true); return; }
             onDelete(draft.id);
             onClose();
           }}
           className="rounded-2xl border border-red-500/20 px-4 py-2.5 text-xs font-extrabold text-red-600"
         >
           <Trash2 className="mr-2 inline h-4 w-4" />
-          Apagar só esta conta
+          Apagar
         </button>
         <div className="flex flex-wrap gap-3">
           <button
@@ -12112,17 +12150,17 @@ export default function ReveeNorthApp() {
     });
   };
 
-  const handleDeleteBill = (id: number) => {
+  const handleDeleteBill = (id: number, future = false) => {
     if (workspaceMode === "business") {
       setBusiness((current) => {
-        const nextBusiness = { ...current, expenses: removeSelectedBills(current.expenses, [id], accountCreatedAt) };
+        const nextBusiness = { ...current, expenses: deleteBillOccurrence(current.expenses, id, future, accountCreatedAt) };
         persistCloudPatchNow({ business: nextBusiness });
         return nextBusiness;
       });
       return;
     }
     setBills((current) => {
-      const nextBills = removeSelectedBills(current, [id], accountCreatedAt);
+      const nextBills = deleteBillOccurrence(current, id, future, accountCreatedAt);
       persistCloudPatchNow({ bills: nextBills });
       return nextBills;
     });
