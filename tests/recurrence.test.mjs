@@ -8,7 +8,7 @@ import { monthKey, daysBetween } from '../lib/data.ts';
 // Exercise the actual component functions without mounting React or touching live data.
 const source = fs.readFileSync(new URL('../components/ReveeNorthApp.tsx', import.meta.url), 'utf8');
 const ast = ts.createSourceFile('app.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const names = new Set(['addMonths', 'monthDistance', 'daysOverdue', 'isBillOverdue', 'normalizeBillStatus', 'sortByPaymentPriority', 'nextDueDateForMonth', 'fixedRepeatEndMonth', 'billRecurrenceKey', 'stopBillRecurrenceFromMonth', 'removeBillsAndFutureRepeats', 'ensureFixedBillInstances']);
+const names = new Set(['restoreBusinessExpenses','addMonths', 'monthDistance', 'daysOverdue', 'isBillOverdue', 'normalizeBillStatus', 'sortByPaymentPriority', 'nextDueDateForMonth', 'fixedRepeatEndMonth', 'billRecurrenceKey', 'stopBillRecurrenceFromMonth', 'removeBillsAndFutureRepeats', 'ensureFixedBillInstances']);
 let snippets = [];
 function visit(node) {
   if (ts.isFunctionDeclaration(node) && names.has(node.name?.text)) snippets.push(node.getText(ast));
@@ -103,4 +103,13 @@ test('indefinite recurrence advances again when the calendar moves to the follow
  const next=a.ensureFixedBillInstances(first,'2026-01-01');
  assert.equal(next.filter(b=>b.dueDate.startsWith('2028')).length,12);
  assert.equal(new Set(next.map(b=>b.recurrenceId+':'+b.dueDate.slice(0,7))).size,next.length);
+});
+
+test('legacy business subscriptions continue once per month across years',()=>{
+ const a=app([]);
+ const rows=['Canva','Canva','Adobe','Google One'].map((name,i)=>({...root,name,id:i+20,recurrenceId:undefined,dueDate:i===1?'2026-10-19':'2026-09-30'}));
+ const result=a.restoreBusinessExpenses(rows,'2026-01-01');
+ for(const month of ['2026-10','2026-11','2027-01','2027-12']) assert.equal(result.filter(b=>b.dueDate.startsWith(month)).length,3);
+ assert.equal(a.restoreBusinessExpenses(result,'2026-01-01').length,result.length);
+ assert.equal(result.filter(b=>b.status==='paga').length,4);
 });

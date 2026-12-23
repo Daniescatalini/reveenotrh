@@ -6,7 +6,7 @@ import ts from 'typescript';
 import {sum,monthKey,daysBetween} from '../lib/data.ts';
 const source=fs.readFileSync(new URL('../components/ReveeNorthApp.tsx',import.meta.url),'utf8');
 const ast=ts.createSourceFile('app.tsx',source,ts.ScriptTarget.Latest,true,ts.ScriptKind.TSX);
-const names=new Set(['saleReceivedTotal','saleOpenTotal','buildBusinessMonthData','buildBusinessMetrics','buildVisibleBills','normalizeBillStatus','daysOverdue','isBillOverdue','sortByPaymentPriority','addMonths','endOfYearMonth','monthDistance','monthsRemainingInYear','buildMetrics','buildMonthDataFromLists','buildPeriodMonthData','buildMonthRange','isPaidLate','paidLateDays','normalizeCategoryName','isShortTermRdbMovement','nextDueDateForMonth']);
+const names=new Set(['cardFeeFor','saleReceivedTotal','saleOpenTotal','buildBusinessMonthData','buildBusinessMetrics','buildVisibleBills','normalizeBillStatus','daysOverdue','isBillOverdue','sortByPaymentPriority','addMonths','endOfYearMonth','monthDistance','monthsRemainingInYear','buildMetrics','buildMonthDataFromLists','buildPeriodMonthData','buildMonthRange','isPaidLate','paidLateDays','normalizeCategoryName','isShortTermRdbMovement','nextDueDateForMonth']);
 const snippets=[];
 function visit(n){if(ts.isFunctionDeclaration(n)&&names.has(n.name?.text))snippets.push(n.getText(ast));if(ts.isVariableDeclaration(n)&&n.name.getText(ast)==='buildInstallments')snippets.push(`var buildInstallments=${n.initializer.getText(ast)};`);ts.forEachChild(n,visit);}
 visit(ast);
@@ -21,7 +21,7 @@ test('business expenses follow payment date, not due date',()=>{
  assert.equal(c.buildBusinessMetrics(business,'2026-12').expensesPaid,80);
 });
 test('card money entered is already net of its fee and is not charged twice',()=>{
- const business=emptyBusiness();business.sales=[{closedAmount:1000,receivedAmount:970,cardFee:30,paymentMethod:'Cartão de crédito',closedDate:'2026-11-01',receivedDate:'2026-11-01',installments:[]}];
+ const business=emptyBusiness();business.sales=[{closedAmount:1000,receivedAmount:970,cardFee:0,paymentMethod:'Cartão de crédito',closedDate:'2026-11-01',receivedDate:'2026-11-01',installments:[]}];
  const m=c.buildBusinessMetrics(business,'2026-11');assert.equal(m.received,970);assert.equal(m.fees,30);assert.equal(m.netRevenue,970);assert.equal(m.profit,970);assert.equal(m.open,0);
 });
 test('partially received installments only leave their remaining amount open',()=>{

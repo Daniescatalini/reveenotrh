@@ -860,6 +860,11 @@ function saleReceivedTotal(sale: BusinessSale) {
   return sale.receivedAmount;
 }
 
+function cardFeeFor(sale: BusinessSale) {
+  if (sale.paymentMethod !== "Cartão de crédito" || sale.receivedAmount <= 0) return 0;
+  return Math.max(0, Math.round(sale.closedAmount * 100) - Math.round(sale.receivedAmount * 100)) / 100;
+}
+
 function saleOpenTotal(sale: BusinessSale) {
   if (sale.paymentMethod === "Boleto") {
     return sum(
@@ -867,7 +872,8 @@ function saleOpenTotal(sale: BusinessSale) {
       (installment) => Math.max(0, installment.amount - (installment.received ? installment.receivedAmount ?? installment.amount : 0)),
     );
   }
-  return Math.max(0, sale.closedAmount - sale.receivedAmount - sale.cardFee);
+  if (sale.paymentMethod === "Cartão de crédito" && sale.receivedAmount > 0) return 0;
+  return Math.max(0, sale.closedAmount - sale.receivedAmount);
 }
 
 function buildBusinessMonthData(business: BusinessState, selectedMonth: string) {
@@ -911,10 +917,10 @@ function buildBusinessMetrics(business: BusinessState, selectedMonth: string) {
     business.sales.filter(
       (sale) =>
         sale.paymentMethod === "Cartão de crédito" &&
-        sale.cardFee > 0 &&
+        cardFeeFor(sale) > 0 &&
         monthKey(sale.receivedDate ?? sale.closedDate) === selectedMonth,
     ),
-    (sale) => sale.cardFee,
+    cardFeeFor,
   );
   const open = sum(
     data.sales.filter((sale) => sale.paymentMethod !== "Boleto"),
@@ -1055,6 +1061,26 @@ function removeBillsAndFutureRepeats(sourceBills: Bill[], ids: number[], account
   });
 
   return ensureFixedBillInstances(nextBills, accountCreatedAt);
+}
+
+function restoreBusinessExpenses(expenses: Bill[], createdAt: string) {
+  // Legacy business records had no series ID. Continue from the last recorded
+  // month only, keeping earlier payments and manually entered months intact.
+  const latest = new Map<string, Bill>();
+  const key = (bill: Bill) => bill.name.trim().toLowerCase();
+  for (const bill of expenses) {
+    const prior = latest.get(key(bill));
+    if (!prior || prior.dueDate < bill.dueDate) latest.set(key(bill), bill);
+  }
+  const prepared = expenses.map((bill) => {
+    if (!bill.fixed || bill.recurrenceId || bill.generatedFromId !== undefined) return bill;
+    const last = latest.get(key(bill))!;
+    if (last.id !== bill.id && monthKey(last.dueDate) !== monthKey(bill.dueDate)) {
+      return { ...bill, repeatMonths: 1, recurrenceId: String(bill.id) };
+    }
+    return { ...bill, recurrenceId: String(bill.id) };
+  });
+  return ensureFixedBillInstances(prepared, createdAt);
 }
 
 function ensureFixedBillInstances(sourceBills: Bill[], accountCreatedAt: string) {
@@ -8177,14 +8203,11 @@ function BusinessSaleModal({
       ) : null}
 
       {draft.paymentMethod === "Cartão de crédito" ? (
-        <div className="mt-4 grid gap-4 md:grid-cols-2">
-          <MoneyInput label="Taxa do cartão" value={draft.cardFee} onChange={(cardFee) => update({ cardFee })} />
-          <div className="rounded-2xl border border-amber-500/20 bg-amber-500/8 p-4">
-            <p className="text-[10px] font-black uppercase tracking-[0.16em] text-amber-700 dark:text-amber-200">Diferença</p>
-            <p className="mt-2 text-lg font-black">{formatCurrency(Math.max(0, draft.closedAmount - draft.receivedAmount))}</p>
-            <p className="mt-1 text-xs font-semibold text-[var(--muted)]">Use para conferir a taxa contra o valor que caiu na conta.</p>
-          </div>
-        </div>
+        <p aria-live="polite" className="mt-4 rounded-2xl bg-emerald-700/5 p-4 text-sm font-semibold">
+          {draft.receivedAmount > 0
+            ? <>Taxa do cartão <strong>{formatCurrency(cardFeeFor(draft))}</strong> · Já descontada do valor da venda.</>
+            : "A taxa será calculada quando você informar o valor recebido."}
+        </p>
       ) : null}
 
       {draft.paymentMethod === "Boleto" ? (
@@ -8267,6 +8290,7 @@ function BusinessSaleModal({
           onClick={() => {
             const cleanSale = {
               ...draft,
+              cardFee: cardFeeFor(draft),
               clientName: draft.clientName.trim() || "Cliente sem nome",
               service: draft.service.trim() || "Serviço fechado",
               receivedAmount: draft.paymentMethod === "Boleto" ? 0 : draft.receivedAmount,
@@ -11641,7 +11665,10 @@ export default function ReveeNorthApp() {
     if (safeState.planning) setPlanning(safeState.planning);
     if (safeState.categories) setCategories(safeState.categories);
     if (safeState.workspaceMode) setWorkspaceMode(safeState.workspaceMode);
-    if (safeState.business) setBusiness(sanitizeBusinessState(safeState.business));
+    if (safeState.business) {
+      const loaded = sanitizeBusinessState(safeState.business);
+      setBusiness({ ...loaded, expenses: restoreBusinessExpenses(loaded.expenses, safeState.accountCreatedAt ?? accountCreatedAt) });
+    }
     if (safeState.preferences) setPreferences(safeState.preferences);
     if (safeState.rules) setRules(safeState.rules);
     if (safeState.notifications) setNotifications(safeState.notifications);
@@ -11995,21 +12022,7 @@ export default function ReveeNorthApp() {
   };
 
   const handleSaveBill = (updatedBill: Bill) => {
-    if (workspaceMode === "business") {
-      setBusiness((current) => {
-        const exists = current.expenses.some((bill) => bill.id === updatedBill.id);
-        const nextBusiness = {
-          ...current,
-          expenses: exists
-            ? current.expenses.map((bill) => (bill.id === updatedBill.id ? normalizeBillStatus(updatedBill) : bill))
-            : [normalizeBillStatus(updatedBill), ...current.expenses],
-        };
-        persistCloudPatchNow({ business: nextBusiness });
-        return nextBusiness;
-      });
-      return;
-    }
-    setBills((current) => {
+    const edit = (current: Bill[]) => {
       const recurrenceId = updatedBill.recurrenceId ?? String(updatedBill.id);
       const shouldStopRecurrence =
         !updatedBill.fixed &&
@@ -12031,7 +12044,6 @@ export default function ReveeNorthApp() {
           stopBillRecurrenceFromMonth(withUpdatedBill, recurrenceId, monthKey(updatedBill.dueDate), updatedBill.id),
           accountCreatedAt,
         );
-        persistCloudPatchNow({ bills: nextBills });
         return nextBills;
       }
 
@@ -12071,15 +12083,27 @@ export default function ReveeNorthApp() {
           .filter((bill): bill is Bill => Boolean(bill)),
         accountCreatedAt,
       );
-      persistCloudPatchNow({ bills: nextBills });
       return nextBills;
+    };
+    if (workspaceMode === "business") {
+      setBusiness((current) => {
+        const nextBusiness = { ...current, expenses: edit(current.expenses) };
+        persistCloudPatchNow({ business: nextBusiness });
+        return nextBusiness;
+      });
+      return;
+    }
+    setBills((current) => {
+      const bills = edit(current);
+      persistCloudPatchNow({ bills });
+      return bills;
     });
   };
 
   const handleDeleteBill = (id: number) => {
     if (workspaceMode === "business") {
       setBusiness((current) => {
-        const nextBusiness = { ...current, expenses: current.expenses.filter((bill) => bill.id !== id) };
+        const nextBusiness = { ...current, expenses: removeBillsAndFutureRepeats(current.expenses, [id], accountCreatedAt) };
         persistCloudPatchNow({ business: nextBusiness });
         return nextBusiness;
       });
@@ -12096,7 +12120,7 @@ export default function ReveeNorthApp() {
     if (!ids.length) return;
     if (workspaceMode === "business") {
       setBusiness((current) => {
-        const nextBusiness = { ...current, expenses: current.expenses.filter((bill) => !ids.includes(bill.id)) };
+        const nextBusiness = { ...current, expenses: removeBillsAndFutureRepeats(current.expenses, ids, accountCreatedAt) };
         persistCloudPatchNow({ business: nextBusiness });
         return nextBusiness;
       });
@@ -12125,6 +12149,7 @@ export default function ReveeNorthApp() {
           paidDate: undefined,
           paidAmount: undefined,
           paidLateDays: undefined,
+          fixed: false, recurrenceId: undefined, generatedFromId: undefined, repeatMonths: undefined, recurrenceAppearance: undefined,
         }));
         const nextBusiness = { ...current, expenses: [...copies, ...current.expenses] };
         persistCloudPatchNow({ business: nextBusiness });
@@ -12348,7 +12373,7 @@ export default function ReveeNorthApp() {
       setBusiness((current) => {
         const nextBusiness = {
           ...current,
-          expenses: [normalizeBillStatus(bill), ...current.expenses],
+          expenses: ensureFixedBillInstances([normalizeBillStatus({ ...bill, recurrenceId: bill.fixed ? String(bill.id) : undefined }), ...current.expenses], accountCreatedAt),
         };
         persistCloudPatchNow({ business: nextBusiness });
         return nextBusiness;
