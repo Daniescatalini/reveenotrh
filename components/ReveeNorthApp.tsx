@@ -1042,25 +1042,37 @@ function stopBillRecurrenceFromMonth(
     .filter((bill): bill is Bill => Boolean(bill));
 }
 
-function removeBillsAndFutureRepeats(sourceBills: Bill[], ids: number[], accountCreatedAt: string) {
-  sourceBills = ensureFixedBillInstances(sourceBills, accountCreatedAt);
-  const selected = sourceBills.filter((bill) => ids.includes(bill.id));
-  const recurrenceStops = selected.reduce<Map<string, string>>((acc, bill) => {
-    const key = billRecurrenceKey(bill);
-    if (!key) return acc;
-    const cutoffMonth = monthKey(bill.dueDate);
-    const currentCutoff = acc.get(key);
-    acc.set(key, currentCutoff && currentCutoff < cutoffMonth ? currentCutoff : cutoffMonth);
-    return acc;
-  }, new Map());
-
-  const directIds = new Set(ids);
-  let nextBills = sourceBills.filter((bill) => !directIds.has(bill.id));
-  recurrenceStops.forEach((cutoffMonth, recurrenceId) => {
-    nextBills = stopBillRecurrenceFromMonth(nextBills, recurrenceId, cutoffMonth);
-  });
-
-  return ensureFixedBillInstances(nextBills, accountCreatedAt);
+function removeSelectedBills(sourceBills: Bill[], ids: number[], accountCreatedAt: string) {
+  const selected = new Set(ids);
+  const rows = ensureFixedBillInstances(sourceBills, accountCreatedAt);
+  const remaining = rows.filter((bill) => !selected.has(bill.id));
+  for (const root of rows.filter((bill) => bill.fixed && bill.generatedFromId === undefined)) {
+    const key = billRecurrenceKey(root)!;
+    const removed = rows.filter((bill) => selected.has(bill.id) && billRecurrenceKey(bill) === key);
+    if (!removed.length) continue;
+    const skippedMonths = Array.from(new Set([...(root.skippedMonths ?? []), ...removed.map((bill) => monthKey(bill.dueDate))]));
+    if (!selected.has(root.id)) {
+      remaining[remaining.indexOf(root)] = { ...root, skippedMonths };
+      continue;
+    }
+    // Move the schedule forward when the first occurrence itself was removed.
+    const end = fixedRepeatEndMonth(root);
+    let month = addMonths(monthKey(root.dueDate), 1);
+    while (month <= end && skippedMonths.includes(month)) month = addMonths(month, 1);
+    if (month > end) continue;
+    const index = remaining.findIndex((bill) => billRecurrenceKey(bill) === key && monthKey(bill.dueDate) === month);
+    const anchor = root.recurrenceDueDay ?? root.dueDate;
+    const next = index >= 0 ? remaining[index] : {
+      ...root, id: Date.now() + remaining.length, dueDate: nextDueDateForMonth(anchor, month),
+      status: "pendente" as const, paidDate: undefined, paidAmount: undefined, paidLateDays: undefined,
+    };
+    remaining[index >= 0 ? index : remaining.length] = {
+      ...next, recurrenceId: key, generatedFromId: undefined, skippedMonths, recurrenceDueDay: anchor,
+      repeatMonths: end === "9999-12" ? "indefinido" : monthDistance(month, end) + 1,
+      recurrenceAppearance: root.recurrenceAppearance,
+    };
+  }
+  return remaining;
 }
 
 function restoreBusinessExpenses(expenses: Bill[], createdAt: string) {
@@ -1117,7 +1129,7 @@ function ensureFixedBillInstances(sourceBills: Bill[], accountCreatedAt: string)
     const repeatEndMonth = fixedRepeatEndMonth(root);
     const generateUntil = repeatEndMonth < horizon ? repeatEndMonth : horizon;
     for (let month = addMonths(monthKey(root.dueDate), 1); month <= generateUntil; month = addMonths(month, 1)) {
-      if (month < monthKey(accountCreatedAt) || existingKeys.has(`${recurrenceId}:${month}`)) continue;
+      if (root.skippedMonths?.includes(month) || month < monthKey(accountCreatedAt) || existingKeys.has(`${recurrenceId}:${month}`)) continue;
       const latest = nextBills
         .filter((bill) => billRecurrenceKey(bill) === recurrenceId && monthKey(bill.dueDate) < month)
         .sort((a, b) => b.dueDate.localeCompare(a.dueDate))[0] ?? root;
@@ -1126,7 +1138,7 @@ function ensureFixedBillInstances(sourceBills: Bill[], accountCreatedAt: string)
         name: root.recurrenceAppearance && month >= root.recurrenceAppearance.fromMonth ? root.recurrenceAppearance.name : latest.name,
         logoUrl: root.recurrenceAppearance && month >= root.recurrenceAppearance.fromMonth ? root.recurrenceAppearance.logoUrl : latest.logoUrl,
         id: Date.now() + nextBills.length,
-        dueDate: nextDueDateForMonth(root.dueDate, month),
+        dueDate: nextDueDateForMonth(root.recurrenceDueDay ?? root.dueDate, month),
         status: "pendente",
         paidDate: undefined,
         paidAmount: undefined,
@@ -3950,7 +3962,7 @@ function BillsView({
                 <button
                   type="button"
                   onClick={() => {
-                    onDeleteBills(selectedBillIds);
+                    onDeleteBills(selectedBills.map((bill) => bill.id));
                     setSelectedBillIds([]);
                     setSelectionMode(false);
                   }}
@@ -7661,7 +7673,7 @@ function AccountModal({
           className="rounded-2xl border border-red-500/20 px-4 py-2.5 text-xs font-extrabold text-red-600"
         >
           <Trash2 className="mr-2 inline h-4 w-4" />
-          Apagar
+          Apagar só esta conta
         </button>
         <div className="flex flex-wrap gap-3">
           <button
@@ -12103,14 +12115,14 @@ export default function ReveeNorthApp() {
   const handleDeleteBill = (id: number) => {
     if (workspaceMode === "business") {
       setBusiness((current) => {
-        const nextBusiness = { ...current, expenses: removeBillsAndFutureRepeats(current.expenses, [id], accountCreatedAt) };
+        const nextBusiness = { ...current, expenses: removeSelectedBills(current.expenses, [id], accountCreatedAt) };
         persistCloudPatchNow({ business: nextBusiness });
         return nextBusiness;
       });
       return;
     }
     setBills((current) => {
-      const nextBills = removeBillsAndFutureRepeats(current, [id], accountCreatedAt);
+      const nextBills = removeSelectedBills(current, [id], accountCreatedAt);
       persistCloudPatchNow({ bills: nextBills });
       return nextBills;
     });
@@ -12120,7 +12132,7 @@ export default function ReveeNorthApp() {
     if (!ids.length) return;
     if (workspaceMode === "business") {
       setBusiness((current) => {
-        const nextBusiness = { ...current, expenses: removeBillsAndFutureRepeats(current.expenses, ids, accountCreatedAt) };
+        const nextBusiness = { ...current, expenses: removeSelectedBills(current.expenses, ids, accountCreatedAt) };
         persistCloudPatchNow({ business: nextBusiness });
         return nextBusiness;
       });
@@ -12128,7 +12140,7 @@ export default function ReveeNorthApp() {
       return;
     }
     setBills((current) => {
-      const nextBills = removeBillsAndFutureRepeats(current, ids, accountCreatedAt);
+      const nextBills = removeSelectedBills(current, ids, accountCreatedAt);
       persistCloudPatchNow({ bills: nextBills });
       return nextBills;
     });

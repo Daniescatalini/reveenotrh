@@ -8,7 +8,7 @@ import { monthKey, daysBetween } from '../lib/data.ts';
 // Exercise the actual component functions without mounting React or touching live data.
 const source = fs.readFileSync(new URL('../components/ReveeNorthApp.tsx', import.meta.url), 'utf8');
 const ast = ts.createSourceFile('app.tsx', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-const names = new Set(['restoreBusinessExpenses','addMonths', 'monthDistance', 'daysOverdue', 'isBillOverdue', 'normalizeBillStatus', 'sortByPaymentPriority', 'nextDueDateForMonth', 'fixedRepeatEndMonth', 'billRecurrenceKey', 'stopBillRecurrenceFromMonth', 'removeBillsAndFutureRepeats', 'ensureFixedBillInstances']);
+const names = new Set(['restoreBusinessExpenses','addMonths', 'monthDistance', 'daysOverdue', 'isBillOverdue', 'normalizeBillStatus', 'sortByPaymentPriority', 'nextDueDateForMonth', 'fixedRepeatEndMonth', 'billRecurrenceKey', 'stopBillRecurrenceFromMonth', 'removeSelectedBills', 'ensureFixedBillInstances']);
 let snippets = [];
 function visit(node) {
   if (ts.isFunctionDeclaration(node) && names.has(node.name?.text)) snippets.push(node.getText(ast));
@@ -50,8 +50,8 @@ test('shortening repetition on a generated month does not regenerate deleted fut
 test('stopping and deleting recurrence preserves earlier paid history',()=>{
  const a=app([root,child]); a.handleSaveBill({...child,fixed:false});
  assert.equal(a.bills.length,2); assert.equal(a.bills.find(b=>b.id===1).paidAmount,160);
- const b=app([root,child]); const result=b.removeBillsAndFutureRepeats(b.bills,[2],'2026-01-01');
- assert.equal(result.length,1); assert.equal(result[0].id,1);
+ const b=app([root,child]); const result=b.removeSelectedBills(b.bills,[2],'2026-01-01');
+ assert.ok(result.some(b=>b.id===1)); assert.ok(result.some(b=>b.dueDate==="2026-11-10"));
 });
 test('month-end repetition clamps days and does not duplicate existing instances',()=>{
  const a=app([{...root,dueDate:'2026-08-31'}]);
@@ -83,9 +83,9 @@ test('indefinite series with missing original root continues through all of next
  assert.ok(result.some(b=>b.dueDate==='2027-12-22'&&b.name==='Água'));
  assert.equal(result.find(b=>b.id===10).expectedAmount,254.67);
  assert.equal(a.ensureFixedBillInstances(result,'2026-01-01').length,result.length);
- const stopped=a.removeBillsAndFutureRepeats(result,[11],'2026-01-01');
- assert.equal(stopped.length,1);
- assert.equal(a.ensureFixedBillInstances(stopped,'2026-01-01').length,1);
+ const stopped=a.removeSelectedBills(result,[11],'2026-01-01');
+ assert.equal(stopped.length,result.length-1);
+ assert.equal(a.ensureFixedBillInstances(stopped,'2026-01-01').length,stopped.length);
 });
 test('existing finite root prevents recovery from extending its children forever',()=>{
  const a=app([{...root,repeatMonths:2},child]);
@@ -112,4 +112,21 @@ test('legacy business subscriptions continue once per month across years',()=>{
  for(const month of ['2026-10','2026-11','2027-01','2027-12']) assert.equal(result.filter(b=>b.dueDate.startsWith(month)).length,3);
  assert.equal(a.restoreBusinessExpenses(result,'2026-01-01').length,result.length);
  assert.equal(result.filter(b=>b.status==='paga').length,4);
+});
+
+test('deleting only December keeps the other water bill and January after reload',()=>{
+ const a=app([]), start='2026-01-01';
+ const rows=a.ensureFixedBillInstances([{...root,name:'Água'},{id:99,name:'Água',dueDate:'2026-12-10',status:'pendente'}],start);
+ const target=rows.find(b=>b.generatedFromId===1&&b.dueDate==='2026-12-10');
+ const saved=a.removeSelectedBills(rows,[target.id],start);
+ const after=a.ensureFixedBillInstances(JSON.parse(JSON.stringify(saved)),start);
+ assert.deepEqual(Array.from(after.filter(b=>b.dueDate==='2026-12-10'),b=>b.id),[99]);
+ assert.equal(after.filter(b=>b.dueDate==='2027-01-10').length,1);
+ assert.equal(after.find(b=>b.id===1).paidAmount,160);
+});
+test('removing first month keeps original day and finite end',()=>{
+ const a=app([]), start='2026-01-01';
+ const saved=a.removeSelectedBills([{...root,dueDate:'2027-01-31',repeatMonths:3}],[1],start);
+ const rows=a.ensureFixedBillInstances(saved,start);
+ assert.deepEqual(Array.from(rows,b=>b.dueDate).sort(),['2027-02-28','2027-03-31']);
 });

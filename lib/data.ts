@@ -19,6 +19,8 @@ export type Bill = {
   repeatMonths?: number | "indefinido";
   recurrenceId?: string;
   generatedFromId?: number;
+  skippedMonths?: string[];
+  recurrenceDueDay?: string;
   recurrenceAppearance?: { fromMonth: string; name: string; logoUrl?: string };
 };
 
